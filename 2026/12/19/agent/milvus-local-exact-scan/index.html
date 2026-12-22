@@ -1,0 +1,1132 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+<meta name="viewport" content="width=device-width">
+<meta name="theme-color" content="#222"><meta name="generator" content="Hexo 6.3.0">
+
+  <link rel="apple-touch-icon" sizes="180x180" href="/images/apple-touch-icon-next.png">
+  <link rel="icon" type="image/png" sizes="32x32" href="/images/favicon-32x32-next.png">
+  <link rel="icon" type="image/png" sizes="16x16" href="/images/favicon-16x16-next.png">
+  <link rel="mask-icon" href="/images/logo.svg" color="#222">
+
+<link rel="stylesheet" href="/css/main.css">
+
+
+
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.6.0/css/all.min.css" integrity="sha256-5eIC48iZUHmSlSUz9XtjRyK2mzQkHScZY1WdMaoz74E=" crossorigin="anonymous">
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/animate.css/3.1.1/animate.min.css" integrity="sha256-PR7ttpcvz8qrF57fur/yAx1qXMFJeJFiA6pSzWi0OIE=" crossorigin="anonymous">
+
+<script class="next-config" data-name="main" type="application/json">{"hostname":"eleven26.github.io","root":"/","images":"/images","scheme":"Mist","darkmode":false,"version":"8.21.1","exturl":false,"sidebar":{"position":"left","width_expanded":320,"width_dual_column":240,"display":"post","padding":18,"offset":12},"hljswrap":true,"copycode":{"enable":true,"style":null},"fold":{"enable":false,"height":500},"bookmark":{"enable":false,"color":"#222","save":"auto"},"mediumzoom":false,"lazyload":false,"pangu":false,"comments":{"style":"tabs","active":null,"storage":true,"lazyload":false,"nav":null},"stickytabs":false,"motion":{"enable":true,"async":false,"transition":{"menu_item":"fadeInDown","post_block":"fadeIn","post_header":"fadeInDown","post_body":"fadeInDown","coll_header":"fadeInLeft","sidebar":"fadeInUp"}},"prism":false,"i18n":{"placeholder":"Searching...","empty":"We didn't find any results for the search: ${query}","hits_time":"${hits} results found in ${time} ms","hits":"${hits} results found"}}</script><script src="/js/config.js"></script>
+
+    <meta name="description" content="背景 最近我们在做一个基于大模型的智能采购助手。用户在手机上告诉助手想买什么药，系统先去标准商品库里找出候选商品，再去业务后端查哪些供应商有货、卖多少钱，最后让大模型筛出符合要求的结果。 前阵子排查慢请求时，我们盯上了两条记录：商城里明明有一盒 50 粒装的感冒灵胶囊，用户点开商品卡片让助手帮忙找，连续试了两次，服务端分别花了 10 秒和 9 秒，结果两次都提示没找到。 我把日志里每个环节的耗时拆">
+<meta property="og:type" content="article">
+<meta property="og:title" content="从 552 ms 到 3.7 ms，我用本地 C++ 精确扫描替代 Milvus 分页检索">
+<meta property="og:url" content="https://eleven26.github.io/2026/12/19/agent/milvus-local-exact-scan/index.html">
+<meta property="og:site_name" content="eleven26">
+<meta property="og:description" content="背景 最近我们在做一个基于大模型的智能采购助手。用户在手机上告诉助手想买什么药，系统先去标准商品库里找出候选商品，再去业务后端查哪些供应商有货、卖多少钱，最后让大模型筛出符合要求的结果。 前阵子排查慢请求时，我们盯上了两条记录：商城里明明有一盒 50 粒装的感冒灵胶囊，用户点开商品卡片让助手帮忙找，连续试了两次，服务端分别花了 10 秒和 9 秒，结果两次都提示没找到。 我把日志里每个环节的耗时拆">
+<meta property="og:locale" content="en_US">
+<meta property="og:image" content="https://eleven26.github.io/images/agent/milvus-147/routes.png">
+<meta property="og:image" content="https://eleven26.github.io/images/agent/milvus-147/cosine.png">
+<meta property="og:image" content="https://eleven26.github.io/images/agent/milvus-147/flow.png">
+<meta property="og:image" content="https://eleven26.github.io/images/agent/milvus-147/bound.png">
+<meta property="og:image" content="https://eleven26.github.io/images/agent/milvus-147/memory-layout.png">
+<meta property="og:image" content="https://eleven26.github.io/images/agent/milvus-147/int8-fma.png">
+<meta property="og:image" content="https://eleven26.github.io/images/agent/milvus-147/openmp.png">
+<meta property="og:image" content="https://eleven26.github.io/images/agent/milvus-147/latency.png">
+<meta property="og:image" content="https://eleven26.github.io/images/agent/milvus-147/recap.png">
+<meta property="og:image" content="https://eleven26.github.io/images/agent/milvus-147/workers.png">
+<meta property="og:image" content="https://eleven26.github.io/images/agent/milvus-147/request-time.png">
+<meta property="article:published_time" content="2026-12-19T05:16:00.000Z">
+<meta property="article:modified_time" content="2026-12-22T03:42:07.827Z">
+<meta property="article:author" content="eleven26">
+<meta property="article:tag" content="C++">
+<meta property="article:tag" content="Python">
+<meta property="article:tag" content="Milvus">
+<meta property="article:tag" content="向量检索">
+<meta property="article:tag" content="性能优化">
+<meta name="twitter:card" content="summary">
+<meta name="twitter:image" content="https://eleven26.github.io/images/agent/milvus-147/routes.png">
+
+
+<link rel="canonical" href="https://eleven26.github.io/2026/12/19/agent/milvus-local-exact-scan/">
+
+
+<script class="next-config" data-name="page" type="application/json">{"sidebar":"","isHome":false,"isPost":true,"lang":"en","comments":true,"permalink":"https://eleven26.github.io/2026/12/19/agent/milvus-local-exact-scan/","path":"/2026/12/19/agent/milvus-local-exact-scan/","title":"从 552 ms 到 3.7 ms，我用本地 C++ 精确扫描替代 Milvus 分页检索"}</script>
+
+<script class="next-config" data-name="calendar" type="application/json">""</script>
+<title>从 552 ms 到 3.7 ms，我用本地 C++ 精确扫描替代 Milvus 分页检索 | eleven26</title>
+  
+
+
+
+
+
+
+
+
+  <noscript>
+    <link rel="stylesheet" href="/css/noscript.css">
+  </noscript>
+</head>
+
+<body itemscope itemtype="http://schema.org/WebPage" class="use-motion">
+  <div class="headband"></div>
+
+  <main class="main">
+    <div class="column">
+      <header class="header" itemscope itemtype="http://schema.org/WPHeader"><div class="site-brand-container">
+  <div class="site-nav-toggle">
+    <div class="toggle" aria-label="Toggle navigation bar" role="button">
+        <span class="toggle-line"></span>
+        <span class="toggle-line"></span>
+        <span class="toggle-line"></span>
+    </div>
+  </div>
+
+  <div class="site-meta">
+
+    <a href="/" class="brand" rel="start">
+      <i class="logo-line"></i>
+      <p class="site-title">eleven26</p>
+      <i class="logo-line"></i>
+    </a>
+  </div>
+
+  <div class="site-nav-right">
+    <div class="toggle popup-trigger" aria-label="Search" role="button">
+    </div>
+  </div>
+</div>
+
+
+
+<nav class="site-nav">
+  <ul class="main-menu menu"><li class="menu-item menu-item-home"><a href="/" rel="section"><i class="fa fa-home fa-fw"></i>Home</a></li><li class="menu-item menu-item-tags"><a href="/tags/" rel="section"><i class="fa fa-tags fa-fw"></i>Tags<span class="badge">103</span></a></li><li class="menu-item menu-item-archives"><a href="/archives/" rel="section"><i class="fa fa-archive fa-fw"></i>Archives<span class="badge">347</span></a></li>
+  </ul>
+</nav>
+
+
+
+
+</header>
+        
+  
+  <aside class="sidebar">
+
+    <div class="sidebar-inner sidebar-nav-active sidebar-toc-active">
+      <ul class="sidebar-nav">
+        <li class="sidebar-nav-toc">
+          Table of Contents
+        </li>
+        <li class="sidebar-nav-overview">
+          Overview
+        </li>
+      </ul>
+
+      <div class="sidebar-panel-container">
+        <!--noindex-->
+        <div class="post-toc-wrap sidebar-panel">
+            <div class="post-toc animated"><ol class="nav"><li class="nav-item nav-level-2"><a class="nav-link" href="#%E8%83%8C%E6%99%AF"><span class="nav-number">1.</span> <span class="nav-text">背景</span></a></li><li class="nav-item nav-level-2"><a class="nav-link" href="#%E4%B8%BA%E4%BB%80%E4%B9%88%E4%B8%80%E6%AC%A1%E6%90%9C%E7%B4%A2%E8%A6%81%E6%9F%A5%E5%87%A0%E5%8D%81%E6%AC%A1"><span class="nav-number">2.</span> <span class="nav-text">为什么一次搜索要查几十次？</span></a><ol class="nav-child"><li class="nav-item nav-level-3"><a class="nav-link" href="#%E7%BF%BB%E9%A1%B5%E6%8E%92%E9%99%A4-id-%E5%B8%A6%E6%9D%A5%E7%9A%84%E5%BC%80%E9%94%80%E8%86%A8%E8%83%80"><span class="nav-number">2.1.</span> <span class="nav-text">翻页排除 ID 带来的开销膨胀</span></a></li><li class="nav-item nav-level-3"><a class="nav-link" href="#%E4%B8%BA%E4%BB%80%E4%B9%88%E4%BC%9A%E8%BF%87%E7%BA%BF%E4%B8%80%E4%B8%87%E5%A4%9A%E6%9D%A1%E4%BB%A5%E5%8F%8A%E9%98%88%E5%80%BC%E5%92%8C%E7%B4%A2%E5%BC%95%E6%8E%92%E6%9F%A5"><span class="nav-number">2.2.</span> <span class="nav-text">为什么会过线一万多条？以及阈值和索引排查</span></a></li></ol></li><li class="nav-item nav-level-2"><a class="nav-link" href="#%E5%B0%9D%E8%AF%95%E6%8D%A2%E6%88%90-flat-%E7%B4%A2%E5%BC%95"><span class="nav-number">3.</span> <span class="nav-text">尝试换成 FLAT 索引</span></a></li><li class="nav-item nav-level-2"><a class="nav-link" href="#%E6%8A%8A%E5%90%91%E9%87%8F%E6%94%BE%E5%88%B0%E5%BA%94%E7%94%A8%E6%9C%8D%E5%8A%A1%E5%99%A8%E5%86%85%E5%AD%98%E9%87%8C"><span class="nav-number">4.</span> <span class="nav-text">把向量放到应用服务器内存里</span></a></li><li class="nav-item nav-level-2"><a class="nav-link" href="#%E5%A6%82%E4%BD%95%E6%8A%8A%E5%85%A8%E5%BA%93%E6%89%AB%E6%8F%8F%E5%81%9A%E5%88%B0%E5%87%A0%E6%AF%AB%E7%A7%92"><span class="nav-number">5.</span> <span class="nav-text">如何把全库扫描做到几毫秒？</span></a><ol class="nav-child"><li class="nav-item nav-level-3"><a class="nav-link" href="#%E5%85%88%E5%86%99%E4%B8%80%E4%BB%BD-numpy-%E5%8F%82%E8%80%83%E4%BB%A3%E7%A0%81%E7%94%A8%E6%9D%A5%E5%AF%B9%E8%B4%A6"><span class="nav-number">5.1.</span> <span class="nav-text">1. 先写一份 NumPy
+参考代码用来对账</span></a></li><li class="nav-item nav-level-3"><a class="nav-link" href="#%E4%B8%8A%E7%95%8C%E5%89%AA%E6%9E%9D%E7%AE%97%E5%88%B0%E4%B8%80%E5%8D%8A%E5%B0%B1%E6%8A%8A%E7%BB%9D%E5%A4%A7%E5%A4%9A%E6%95%B0%E5%95%86%E5%93%81%E6%B7%98%E6%B1%B0%E6%8E%89"><span class="nav-number">5.2.</span> <span class="nav-text">2.
+上界剪枝：算到一半就把绝大多数商品淘汰掉</span></a></li><li class="nav-item nav-level-3"><a class="nav-link" href="#python-%E9%85%8D%E5%90%88-c17%E8%BF%9E%E7%BB%AD%E5%86%85%E5%AD%98avx2-%E4%B8%8E-fma"><span class="nav-number">5.3.</span> <span class="nav-text">3. Python 配合
+C++17：连续内存、AVX2 与 FMA</span></a></li><li class="nav-item nav-level-3"><a class="nav-link" href="#%E7%94%A8-openmp-%E5%A4%9A%E7%BA%BF%E7%A8%8B%E5%88%86%E6%AE%B5%E6%89%AB"><span class="nav-number">5.4.</span> <span class="nav-text">4. 用 OpenMP 多线程分段扫</span></a></li></ol></li><li class="nav-item nav-level-2"><a class="nav-link" href="#%E6%80%A7%E8%83%BD%E6%B5%8B%E8%AF%95%E4%B8%8E%E7%BB%93%E6%9E%9C%E6%A0%B8%E5%AF%B9"><span class="nav-number">6.</span> <span class="nav-text">性能测试与结果核对</span></a><ol class="nav-child"><li class="nav-item nav-level-3"><a class="nav-link" href="#%E8%B8%A9%E5%88%B0%E7%9A%84%E8%AE%A1%E6%97%B6%E5%9D%91%E6%97%A7%E7%89%88%E6%94%B6%E5%9E%83%E5%9C%BE%E7%AE%97%E5%88%B0%E4%BA%86%E6%96%B0%E7%89%88%E5%A4%B4%E4%B8%8A"><span class="nav-number">6.1.</span> <span class="nav-text">踩到的计时坑：旧版收垃圾，算到了新版头上</span></a></li><li class="nav-item nav-level-3"><a class="nav-link" href="#%E9%A6%96%E8%BD%AE%E9%A2%84%E7%83%AD%E5%B7%AE%E5%BC%82%E4%B8%8E%E9%95%BF%E5%B0%BE%E5%88%86%E5%B8%83"><span class="nav-number">6.2.</span> <span class="nav-text">首轮预热差异与长尾分布</span></a></li><li class="nav-item nav-level-3"><a class="nav-link" href="#%E5%AE%8C%E6%95%B4%E6%80%A7%E6%A0%B8%E5%AF%B9%E8%A1%A5%E5%9B%9E%E7%9A%84-237-%E9%A1%B9%E4%B8%8E-flat-%E5%B7%AE%E7%9A%84%E9%82%A3-1-%E9%A1%B9"><span class="nav-number">6.3.</span> <span class="nav-text">完整性核对：补回的
+237 项与 FLAT 差的那 1 项</span></a></li></ol></li><li class="nav-item nav-level-2"><a class="nav-link" href="#%E4%B8%8A%E7%BA%BF%E5%90%8E%E7%9A%84%E6%88%90%E6%9C%AC%E4%B8%8E%E9%80%82%E7%94%A8%E8%BE%B9%E7%95%8C"><span class="nav-number">7.</span> <span class="nav-text">上线后的成本与适用边界</span></a><ol class="nav-child"><li class="nav-item nav-level-3"><a class="nav-link" href="#%E5%86%85%E5%AD%98%E8%B4%A6%E5%85%B1%E4%BA%AB%E7%9A%84-384-mib-%E4%B8%8E%E7%A7%81%E6%9C%89%E7%9A%84-348-mib"><span class="nav-number">7.1.</span> <span class="nav-text">1. 内存账：共享的 384 MiB
+与私有的 348 MiB</span></a></li><li class="nav-item nav-level-3"><a class="nav-link" href="#%E5%90%AF%E5%8A%A8%E9%A2%84%E7%83%AD%E5%9B%9E%E9%80%80%E4%B8%8E%E9%80%82%E7%94%A8%E8%8C%83%E5%9B%B4"><span class="nav-number">7.2.</span> <span class="nav-text">2. 启动预热、回退与适用范围</span></a></li></ol></li><li class="nav-item nav-level-2"><a class="nav-link" href="#%E5%9B%9E%E5%88%B0%E5%AE%9E%E9%99%85%E8%AF%B7%E6%B1%82%E7%AB%AF%E5%88%B0%E7%AB%AF%E8%80%97%E6%97%B6%E5%92%8C%E6%90%9C%E4%B8%8D%E5%88%B0%E7%9A%84%E5%8E%9F%E5%9B%A0"><span class="nav-number">8.</span> <span class="nav-text">回到实际请求：端到端耗时和“搜不到”的原因</span></a></li><li class="nav-item nav-level-2"><a class="nav-link" href="#%E6%80%BB%E7%BB%93"><span class="nav-number">9.</span> <span class="nav-text">总结</span></a></li></ol></div>
+        </div>
+        <!--/noindex-->
+
+        <div class="site-overview-wrap sidebar-panel">
+          <div class="site-author animated" itemprop="author" itemscope itemtype="http://schema.org/Person">
+  <p class="site-author-name" itemprop="name">eleven26</p>
+  <div class="site-description" itemprop="description"></div>
+</div>
+<div class="site-state-wrap animated">
+  <nav class="site-state">
+      <div class="site-state-item site-state-posts">
+        <a href="/archives/">
+          <span class="site-state-item-count">347</span>
+          <span class="site-state-item-name">posts</span>
+        </a>
+      </div>
+      <div class="site-state-item site-state-tags">
+          <a href="/tags/">
+        <span class="site-state-item-count">103</span>
+        <span class="site-state-item-name">tags</span></a>
+      </div>
+  </nav>
+</div>
+  <div class="links-of-author animated">
+      <span class="links-of-author-item">
+        <a href="https://github.com/eleven26" title="GitHub → https:&#x2F;&#x2F;github.com&#x2F;eleven26" rel="noopener me" target="_blank"><i class="fab fa-github fa-fw"></i></a>
+      </span>
+  </div>
+
+        </div>
+      </div>
+    </div>
+
+    
+  </aside>
+
+
+    </div>
+
+    <div class="main-inner post posts-expand">
+
+
+  
+
+
+<div class="post-block">
+  
+  
+
+  <article itemscope itemtype="http://schema.org/Article" class="post-content" lang="en">
+    <link itemprop="mainEntityOfPage" href="https://eleven26.github.io/2026/12/19/agent/milvus-local-exact-scan/">
+
+    <span hidden itemprop="author" itemscope itemtype="http://schema.org/Person">
+      <meta itemprop="image" content="/images/avatar.gif">
+      <meta itemprop="name" content="eleven26">
+    </span>
+
+    <span hidden itemprop="publisher" itemscope itemtype="http://schema.org/Organization">
+      <meta itemprop="name" content="eleven26">
+      <meta itemprop="description" content="">
+    </span>
+
+    <span hidden itemprop="post" itemscope itemtype="http://schema.org/CreativeWork">
+      <meta itemprop="name" content="从 552 ms 到 3.7 ms，我用本地 C++ 精确扫描替代 Milvus 分页检索 | eleven26">
+      <meta itemprop="description" content="">
+    </span>
+      <header class="post-header">
+        <h1 class="post-title" itemprop="name headline">
+          从 552 ms 到 3.7 ms，我用本地 C++ 精确扫描替代 Milvus 分页检索
+        </h1>
+
+        <div class="post-meta-container">
+          <div class="post-meta">
+    <span class="post-meta-item">
+      <span class="post-meta-item-icon">
+        <i class="far fa-calendar"></i>
+      </span>
+      <span class="post-meta-item-text">Posted on</span>
+
+      <time title="Created: 2026-12-19 13:16:00" itemprop="dateCreated datePublished" datetime="2026-12-19T13:16:00+08:00">2026-12-19</time>
+    </span>
+
+  
+</div>
+
+        </div>
+      </header>
+
+    
+    
+    
+    <div class="post-body" itemprop="articleBody"><h2 id="背景">背景</h2>
+<p>最近我们在做一个基于大模型的智能采购助手。用户在手机上告诉助手想买什么药，系统先去标准商品库里找出候选商品，再去业务后端查哪些供应商有货、卖多少钱，最后让大模型筛出符合要求的结果。</p>
+<p>前阵子排查慢请求时，我们盯上了两条记录：商城里明明有一盒 50
+粒装的感冒灵胶囊，用户点开商品卡片让助手帮忙找，连续试了两次，服务端分别花了
+10 秒和 9 秒，结果两次都提示没找到。</p>
+<p>我把日志里每个环节的耗时拆出来看。先把用户的话转成向量，接着去 Milvus
+找商品——光是“去 Milvus 找商品”这一步，两次就分别花了 2.94 秒和 1.86
+秒。再往下翻调用记录才发现，用户只搜了一次，程序却连着向 Milvus 发了
+<strong>35 次搜索请求</strong>。</p>
+<p>奇怪的是，我们的标准商品库一共只有 196,447
+件商品，数据平时很少变动。之所以要反复查几十次，是因为业务要求把相似度大于
+0.65 的商品全部拿齐，不能只取前十几条，而程序只能一页一页地翻。</p>
+<p>折腾完索引参数发现治标不治本后，我干脆换了种做法：Milvus
+继续负责存数据和按名称查询，应用启动时把固定版本的商品和向量一次性读进本地内存，需要向量补查时，交给本地
+C++17 代码一趟扫完。拿 96 个词反复测试下来，取齐全部商品的平均耗时从
+<strong>551.69 毫秒降到了 3.74
+毫秒</strong>，而且该找出来的商品一个也没漏。</p>
+<blockquote>
+<p>这里并没有改 Milvus
+引擎本身，优化的是应用层拿取大批量结果的方式。把开头那两条感冒灵请求重跑一遍，服务端平均少花了
+2.78 秒——不过那盒药依然没搜出来，具体原因我们放到文章最后再拆解。</p>
+</blockquote>
+<span id="more"></span>
+<h2 id="为什么一次搜索要查几十次">为什么一次搜索要查几十次？</h2>
+<p>刚开始看慢日志，我并没有马上怀疑是分页的问题。项目里还有另一个“普通采购”入口，查的也是同一份标准商品库，平时搜商品一直很快。同样的数据，差距出在两个入口的查法完全不同：</p>
+<ol type="1">
+<li><strong>普通采购（TopK 推荐）</strong>：用关键词和向量两路各找 20
+条，按排名合并后最多取前 15 条，而且只保留两路都命中的商品。</li>
+<li><strong>智能采购（全量范围补查）</strong>：先按商品名称直接查，遇到名称没覆盖到的情况（比如用户只说品牌简称，或者带了具体规格）才触发向量补查；一旦触发，必须把相似度严格大于
+0.65 的候选全部取回来。</li>
+</ol>
+<figure>
+<img src="/images/agent/milvus-147/routes.png"
+alt="普通采购按两路排名取前 15 条，智能采购在向量补查时需取齐所有过线商品" />
+<figcaption aria-hidden="true">普通采购按两路排名取前 15
+条，智能采购在向量补查时需取齐所有过线商品</figcaption>
+</figure>
+<p>就算都在智能采购里，不同请求的开销也差很远。比如在同一个对话里先后问两句话：第一句找
+50
+粒装的感冒灵胶囊，查完名称还得补查向量；紧接着第二句找感冒灵颗粒，按名称直接就搜出了对应的商品，压根没走向量检索。</p>
+<p>那为什么智能采购不能也只取最像的前 15 条或前 100
+条？因为标准商品库里只记录了“这是什么药、哪家厂生产、什么规格”，不存价格和库存。哪家供应商有货、当前账号能不能买，要拿标准商品
+ID 去业务后端实时查。假如排在前 100 位的商品恰好都没货，第 101
+位刚好有货，如果检索阶段只取前 100 条，后面连第 101 个商品 ID
+都拿不到，自然就买不到了。</p>
+<p>优化前，这一步用到的服务配置如下：</p>
+<table>
+<thead>
+<tr class="header">
+<th>项目</th>
+<th>优化前的配置</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td>后端</td>
+<td>Python 3.13、FastAPI</td>
+</tr>
+<tr class="even">
+<td>向量数据库</td>
+<td>Milvus</td>
+</tr>
+<tr class="odd">
+<td>Embedding 模型</td>
+<td>text-embedding-v4</td>
+</tr>
+<tr class="even">
+<td>标准商品</td>
+<td>196,447 件</td>
+</tr>
+<tr class="odd">
+<td>向量规格</td>
+<td>512 维，Float32</td>
+</tr>
+<tr class="even">
+<td>相似度与阈值</td>
+<td>COSINE，严格大于 0.65</td>
+</tr>
+<tr class="odd">
+<td>索引</td>
+<td>HNSW，<code>M=32</code>，<code>efConstruction=512</code></td>
+</tr>
+<tr class="even">
+<td>向量补查参数</td>
+<td><code>ef=500</code>，每页最多 500 条</td>
+</tr>
+</tbody>
+</table>
+<h3 id="翻页排除-id-带来的开销膨胀">翻页排除 ID 带来的开销膨胀</h3>
+<p>既然要把超过 0.65 的商品全部拉回来，最先想到的通常是两个原生办法：用
+Milvus 自带的 <code>search_iterator</code>
+迭代器翻页，或者把单页返回的条数上限（<code>limit</code>）调到几万，一次拉完。</p>
+<p>这两条路我们都试过。最早一版用的就是
+<code>search_iterator</code>（每批取 50 条），但在测试里光拉前 3
+批数据的 P95 耗时就到了 8.00 秒和 10.68 秒，还有查询跑满 120
+秒都没取完。想一次多取一些也受限于实例的单页窗口——我们这个测试实例单页最多只支持返回
+1,024 条。</p>
+<p>所以旧版代码折中成了每页 500 条：拿完一页，把已经读出来的商品 ID 塞进
+<code>id not in [...]</code>
+排除条件，拿着同一个查询向量再去查下一页。</p>
+<p>有人可能会问：直接记住上一页最后一名的分数，下一页改查“分数更低”的商品不行吗？问题出在同分上。假设有
+12 个商品都是 0.78 分，第一页只剩 3 个空位：下一页查“小于 0.78”，另外 9
+个直接丢了；查“小于等于 0.78”，又可能反复拉出上一页那 3 个。按已读 ID
+排除，至少能保住跨页同分不漏掉。</p>
+<p>去掉异常处理和日志，旧版翻页的主干逻辑就这么几行：</p>
+<figure class="highlight python"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br><span class="line">4</span><br><span class="line">5</span><br><span class="line">6</span><br><span class="line">7</span><br><span class="line">8</span><br><span class="line">9</span><br><span class="line">10</span><br><span class="line">11</span><br><span class="line">12</span><br><span class="line">13</span><br><span class="line">14</span><br></pre></td><td class="code"><pre><span class="line">seen = &#123;&#125;</span><br><span class="line"><span class="keyword">while</span> <span class="literal">True</span>:</span><br><span class="line">    page = search(</span><br><span class="line">        vector=query_vector,</span><br><span class="line">        min_score=<span class="number">0.65</span>,</span><br><span class="line">        exclude_ids=<span class="built_in">list</span>(seen),</span><br><span class="line">        limit=<span class="number">500</span>,</span><br><span class="line">    )</span><br><span class="line">    <span class="keyword">for</span> item <span class="keyword">in</span> page:</span><br><span class="line">        seen.setdefault(item.<span class="built_in">id</span>, item)</span><br><span class="line">    <span class="keyword">if</span> <span class="built_in">len</span>(page) &lt; <span class="number">500</span>:</span><br><span class="line">        <span class="keyword">break</span></span><br><span class="line"></span><br><span class="line">products = <span class="built_in">sorted</span>(seen.values(), key=<span class="keyword">lambda</span> p: (-p.score, p.<span class="built_in">id</span>))</span><br></pre></td></tr></table></figure>
+<blockquote>
+<p>实际请求会把 <code>exclude_ids</code> 拼成
+<code>id not in [...]</code> 发给 Milvus；如果某一页返回的全部都是旧
+ID，程序会直接报错，避免陷入死循环。</p>
+</blockquote>
+<p>一旦命中的商品多起来，这套写法的开销就会滚雪球。在后来的测试集里，单搜“感冒灵”有
+2,243 件过线；搜“感冒灵胶囊”带上厂家和规格，过线数涨到了 17,365 件，每页
+500 条至少要查 35 次；最夸张的一个查询词甚至命中了 37,262 件，至少得翻
+75 页。</p>
+<p>拿 35 次请求算一下排除列表有多长：第 1 页带 0 个 ID，第 2 页带 500
+个，第 3 页带 1,000 个……到第 35 页要带 17,000 个。加在一起是：</p>
+<figure class="highlight text"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br></pre></td><td class="code"><pre><span class="line">0 + 500 + 1,000 + … + 17,000</span><br><span class="line">= 500 × (1 + 2 + … + 34)</span><br><span class="line">= 297,500</span><br></pre></td></tr></table></figure>
+<p>为了拿回一万七千多件商品，光排除条件里的 ID 就反复发了将近 30
+万次。放到几个不同量级的查询上看更直观（按除末页外每页取满 500
+条估算）：</p>
+<table>
+<thead>
+<tr class="header">
+<th style="text-align: right;">过线商品数</th>
+<th style="text-align: right;">每页 500 条至少查</th>
+<th style="text-align: right;">排除列表累计 ID 数</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td style="text-align: right;">2,243</td>
+<td style="text-align: right;">5 次</td>
+<td style="text-align: right;">5,000</td>
+</tr>
+<tr class="even">
+<td style="text-align: right;">3,478</td>
+<td style="text-align: right;">7 次</td>
+<td style="text-align: right;">10,500</td>
+</tr>
+<tr class="odd">
+<td style="text-align: right;">17,365</td>
+<td style="text-align: right;">35 次</td>
+<td style="text-align: right;">297,500</td>
+</tr>
+<tr class="even">
+<td style="text-align: right;">37,262</td>
+<td style="text-align: right;">75 次</td>
+<td style="text-align: right;">1,387,500</td>
+</tr>
+</tbody>
+</table>
+<p>命中 37,262 件时，排除条件累计传了近 139 万个
+ID。页数翻一倍，排除列表的总长度接近翻四倍——这还没算几十趟网络往返、重复搜索和
+Python 侧反复组装商品对象的开销。</p>
+<h3
+id="为什么会过线一万多条以及阈值和索引排查">为什么会过线一万多条？以及阈值和索引排查</h3>
+<p>看到“感冒灵胶囊 + 厂家 + 规格”居然有 17,365
+条商品过线，你可能会纳闷：库里哪来这么多感冒灵？</p>
+<p>其实这里面绝大部分并不是感冒灵，原因和喂给 Embedding
+模型（把文字转成一串数字的模型）的文本格式有关。用户说“帮我找某制药公司的感冒灵胶囊，50
+粒装”，程序先用大模型拆出品名、厂家和规格（把“50
+粒”认成包装规格，而不是要买 50 盒），再按统一标签拼成一段文本送给
+<code>text-embedding-v4</code>（文中对品牌和厂家名做了简化）：</p>
+<figure class="highlight text"><table><tr><td class="gutter"><pre><span class="line">1</span><br></pre></td><td class="code"><pre><span class="line">[商品名称]感冒灵胶囊 | [生产厂家]某制药公司 | [规格]50粒</span><br></pre></td></tr></table></figure>
+<p>如果用户只搜“感冒灵”，送进去的就只有
+<code>[商品名称]感冒灵</code>。商品入库时也用这套标签（还可以加上通用名），同时先把全角半角、多余空格以及乘号统一掉，比如把
+<code>0.2g*8片</code>、<code>0.2g X 8片</code> 都规整成
+<code>0.2g×8片</code>。同一份文本在 Milvus
+里同时支持两套查法：一边用中文分词 + BM25 查字面匹配，一边转成 512
+维向量找字面没对上但意思相近的商品。当查询同时带上多个字段标签和常见的厂名、规格写法时，它在向量空间里和大量同剂型、同格式商品的夹角都会偏小，过线的商品就跟着变多了。</p>
+<p>整理标准商品库数据时，我们还注意到一个细节：196,447
+件标准商品，按上面规则拼出来的文本其实只有 186,432 种，有 1
+万多条文本是完全重复的。但不能按文本去重——两件商品哪怕品名、厂家、规格字面一模一样，供应商报价也可能只挂在其中一个商品
+ID 上。所以我们按 ID 保留了全部 196,447
+条记录和它们原来的向量，查询端也固定沿用同一款模型和文本格式，确保新旧方案比的是同一批向量。</p>
+<p>相似度算法用的是 COSINE（余弦相似度）。把 512
+维简化成二维平面上的箭头就很好懂：假如查询是 <code>[1, 2]</code>，商品 A
+是 <code>[2, 4]</code>，商品 B 是 <code>[2, 1]</code>。</p>
+<figure>
+<img src="/images/agent/milvus-147/cosine.png"
+alt="二维示意：A 与查询同方向余弦为 1，B 与查询等长但方向不同余弦为 0.8" />
+<figcaption aria-hidden="true">二维示意：A 与查询同方向余弦为 1，B
+与查询等长但方向不同余弦为 0.8</figcaption>
+</figure>
+<p>COSINE 只比方向，不管长短。A 长度翻了一倍，方向完全重合，余弦就是
+1；B 和查询一样长，方向偏了点，按“点积 ÷
+两个向量的长度乘积”手算一下：<code>1×2 + 2×1 = 4</code>，两个向量长度都是根号
+5，相除正好是
+<code>4/5 = 0.8</code>。如果提前把所有向量都归一化（长度缩放到
+1），算余弦就退化成最简单的点积（对应位置相乘再累加），后面的加速全靠这一点。</p>
+<blockquote>
+<p>0.8 或 0.65 只表示两个向量的方向接近程度，不能理解成“有 80% 或 65%
+的把握买对”。比如 50 粒装和 30 粒装的同款药向量极近，但用户明确要 50
+粒，30 粒排第一也得被后面的规则筛掉。</p>
+</blockquote>
+<p>0.65 这条线是我们早期在测试环境用样本试出来的。一开始设在 0.70
+时，单搜某个品牌简称直接漏掉了目标商品；降到 0.65
+后，拿一条只报该品牌名的请求试查，相似度过线的有 12
+件，大模型筛完觉得相关的有 6 件，落到当前账号能买到的只剩 1
+件。如果第一步把这 1
+件漏掉了，后面再快也没用；但如果再往下放宽，多出来的候选全都要去查报价和过模型筛选。以后换模型或换库，还得用品牌简称、通用名和易混规格重测这条线。</p>
+<p>再看 Milvus 的索引参数。原集合用的是 HNSW
+图索引：建索引时会把相近的商品连成一张多层关系图，只取前十几条（TopK）时能顺着图跳过大量无关节点，但要把所有超过
+0.65 的商品全找出来，顺着图走天然有漏点的风险。其中 <code>M=32</code> 和
+<code>efConstruction=512</code>
+管的是建图，查货时图早建好了；真正在查询时起作用的是另外两个
+500：<code>ef=500</code>
+控制搜索时保留多少个候选继续往下找，<code>limit=500</code>
+控制一页最多返回几条（普通采购同样用 <code>ef=500</code>，只取 20
+条）。再看开头那两条感冒灵日志，调用模型生成向量只花了 234 毫秒和 226
+毫秒，耗时大头全在反复拉取商品列表的 2,935 毫秒和 1,859 毫秒。</p>
+<h2 id="尝试换成-flat-索引">尝试换成 FLAT 索引</h2>
+<p>我先试了个改动最小的方案：不动原集合，用标准库导出的 JSON
+单独建一个测试集合，核对完品名、厂家、规格这些字段后，按 ID
+直接复用原集合的向量，把索引换成不做近似、逐条穷举算分的
+<strong>FLAT</strong> 索引，同时把每页 <code>limit</code>
+拉到测试实例允许的最大值 1,024 条。</p>
+<p>用同一批 96 个词跑下来，结果反而更慢了：</p>
+<table>
+<thead>
+<tr class="header">
+<th>同一批 96 个词</th>
+<th style="text-align: right;">平均耗时</th>
+<th style="text-align: right;">中位数</th>
+<th style="text-align: right;">P95</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td>HNSW，每页 500 条（4 轮）</td>
+<td style="text-align: right;">551.69 ms</td>
+<td style="text-align: right;">93.50 ms</td>
+<td style="text-align: right;">2,506.51 ms</td>
+</tr>
+<tr class="even">
+<td>FLAT，每页 1,024 条（1 轮）</td>
+<td style="text-align: right;">991.16 ms</td>
+<td style="text-align: right;">326.65 ms</td>
+<td style="text-align: right;">3,575.54 ms</td>
+</tr>
+</tbody>
+</table>
+<p>两边索引、每页条数和测试轮数不同，拿这张表给 HNSW 和 FLAT
+排快慢不合适。但它已经够说明问题了：只要还沿用分页排除的查法，就算每页翻倍到
+1,024 条，面对 17,365 件过线商品至少还得向 Milvus 发 17 次独立搜索，FLAT
+每翻一页都要把过滤后的数据重新全扫一遍。不把反复远程翻页解决掉，换索引救不了急。</p>
+<h2 id="把向量放到应用服务器内存里">把向量放到应用服务器内存里</h2>
+<p>换索引走不通，我回过头算了一下全库原始向量到底有多大。每件商品是 512
+维的 Float32（每个数占 4 字节），一条就是 <code>512 × 4 = 2,048</code>
+字节（刚好 2 KiB），196,447 件加起来一共：</p>
+<figure class="highlight text"><table><tr><td class="gutter"><pre><span class="line">1</span><br></pre></td><td class="code"><pre><span class="line">196,447 × 512 × 4 = 402,323,456 字节 ≈ 384 MiB</span><br></pre></td></tr></table></figure>
+<blockquote>
+<p>如果当年选了 1,024 维，存储和点积计算量都会翻倍。这次保持原库 512
+维，专注把现有数据查快查全。</p>
+</blockquote>
+<p>384 MiB
+对现在的应用服务器内存来说并不大。而且标准商品的品名、厂家、规格都很稳定，天天变的库存和价格原本就是要去业务后端实时查的。</p>
+<p>思路一下子就清楚了：把标准商品库固定成一个版本，应用启动时从 Milvus
+一次性读齐商品和向量放进本地内存；需要向量补查时，直接在本地从头扫到尾，一趟把所有超过
+0.65 的商品全挑出来。</p>
+<figure>
+<img src="/images/agent/milvus-147/flow.png"
+alt="原方案每页反复请求 Milvus，新方案启动时一次加载、查询时本地单趟扫描" />
+<figcaption aria-hidden="true">原方案每页反复请求
+Milvus，新方案启动时一次加载、查询时本地单趟扫描</figcaption>
+</figure>
+<p>Milvus
+依然负责存数据和按名称查询，普通采购也照旧走它；只是向量补查在本地索引就绪后不再远程翻页。另外，我们没有缓存单个词的搜索结果，哪怕下一个用户紧接着又搜“感冒灵”，本地照样重新算。</p>
+<h2 id="如何把全库扫描做到几毫秒">如何把全库扫描做到几毫秒？</h2>
+<p>数据装得进内存，不代表扫一遍就一定快。196,447 件商品乘上 512
+维，每次查询要处理将近一亿个浮点数，老老实实全算完依然不快。下面是我把它压到
+3~4 毫秒的四个步骤。</p>
+<h3 id="先写一份-numpy-参考代码用来对账">1. 先写一份 NumPy
+参考代码用来对账</h3>
+<p>动手优化前，我先写了一段不管快慢、只求绝对好核对的 NumPy
+参考代码（假设所有向量非零，商品矩阵和 <code>ids</code> 顺序对齐）：</p>
+<figure class="highlight python"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br><span class="line">4</span><br><span class="line">5</span><br><span class="line">6</span><br><span class="line">7</span><br><span class="line">8</span><br><span class="line">9</span><br><span class="line">10</span><br><span class="line">11</span><br><span class="line">12</span><br><span class="line">13</span><br><span class="line">14</span><br></pre></td><td class="code"><pre><span class="line"><span class="keyword">import</span> numpy <span class="keyword">as</span> np</span><br><span class="line"></span><br><span class="line"><span class="comment"># 数据加载时算一次，后续查询共用</span></span><br><span class="line">goods = np.asarray(vectors, dtype=np.float64)</span><br><span class="line">goods = goods / np.linalg.norm(goods, axis=<span class="number">1</span>, keepdims=<span class="literal">True</span>)</span><br><span class="line">ids = np.asarray(ids, dtype=np.int64)</span><br><span class="line"></span><br><span class="line"><span class="keyword">def</span> <span class="title function_">reference_search</span>(<span class="params">query</span>):</span><br><span class="line">    q = np.asarray(query, dtype=np.float64)</span><br><span class="line">    q = q / np.linalg.norm(q)</span><br><span class="line">    scores = goods @ q</span><br><span class="line">    rows = np.flatnonzero(scores &gt; <span class="number">0.65</span>)</span><br><span class="line">    order = np.lexsort((ids[rows], -scores[rows]))</span><br><span class="line">    <span class="keyword">return</span> ids[rows[order]]</span><br></pre></td></tr></table></figure>
+<p>两点要注意：一是排序写死为分数降序、同分 ID
+升序，保证每次返回顺序稳定；二是原库里的向量本来就是 32
+位浮点数（Float32）存的，抄成 64
+位（Float64）存着也变不出新精度，反而多占一倍内存，但在汇总 512
+次乘法算总分时用双精度，能减少小数点后面的误差累积（后面核对时真有一件商品卡在小数点后第九位）。有了这份参考答案，后面每加一层优化，都拿返回的完整有序
+ID 跟它逐条对账；实际查询组装商品对象的耗时，基准测试也会一并计入。</p>
+<h3 id="上界剪枝算到一半就把绝大多数商品淘汰掉">2.
+上界剪枝：算到一半就把绝大多数商品淘汰掉</h3>
+<p>要扫得快，最直接的办法就是少算。就像考试超过 65
+分才及格，前面判完的题只拿了 30 分，剩下没判的题满打满算一共 20
+分，那后面全对最多也就 50 分，卷子根本不用往下看。</p>
+<p>向量点积也可以这样提前停手：算完前面一部分维度后，估算出剩余维度<strong>最多还能加多少分</strong>，上限加起来还不到
+0.65 的商品直接跳过。这就是<strong>上界剪枝</strong>。</p>
+<figure>
+<img src="/images/agent/milvus-147/bound.png"
+alt="上界剪枝示意：最高只能到 0.50 的直接排除，有可能过 0.65 的继续算" />
+<figcaption aria-hidden="true">上界剪枝示意：最高只能到 0.50
+的直接排除，有可能过 0.65 的继续算</figcaption>
+</figure>
+<p>算剩余维度上限靠的是柯西–施瓦茨不等式：两段向量的点积，最大不会超过它们各自长度的乘积。每件商品剩余部分的长度建索引时提前算好，查询向量剩余长度每次搜索只算一次，循环里只需要做一次乘法。</p>
+<p>但如果直接把原始 512 维切段，前期往往淘汰不掉多少商品——Embedding
+模型输出的前几十维，未必比后几十维更能区分商品。为了尽早拉开分数差距，建索引时我们做了三步预处理：</p>
+<ol type="1">
+<li><strong>找主方向做正交变换</strong>：想象一张散点图，所有点斜着挤成一条椭圆；把坐标轴旋转一下对准椭圆最长的方向，光看横坐标就能分开一大片点。我们从全库等间隔抽一批样本（抽样只用来找方向，真正查询每件商品都会扫），找出商品差异最大的方向并旋转坐标轴，把区分度最高的维度排到最前面。</li>
+<li><strong>保留中心化的基础分</strong>：找主方向前，商品和查询的单位向量都要减去同一个样本平均向量（中心化）。但减去一个固定向量会改变点积结果，不再等于原来的余弦。解决办法很干脆：把平均向量贡献的那部分“基础分”单独拆出来记在账上，只对剩下的差异部分做旋转和分段估算。没做量化之前，基础分加上完整的差异部分，在数学上和原始余弦完全等价。</li>
+<li><strong>段内随机正交旋转</strong>：把 512 维切成前 192 维、中 192
+维和尾 128 维后，为了算得快，我们想把前两段压成 1 字节的 INT8
+小整数（<code>−127</code> 到 <code>127</code>）。但压缩时有个麻烦：如果
+192 个数里冒出一个特别大的尖峰，整段按它等比例缩小后，剩下 191
+个小数的精度就全糊了。于是在前两个 192
+维块内部各做了一次随机正交旋转——不改变段内点积，却能把尖峰均匀摊开，明显减小量化误差。</li>
+</ol>
+<p><a href="/images/agent/milvus-147/rotation-int8.png"><img
+src="/images/agent/milvus-147/rotation-int8.png"
+alt="四维向量旋转后，原来集中在一维的尖峰分摊到四维，每维约为 5.0" /></a></p>
+<p>拿图里这 4 个数算一下。旋转前，一个刻度是
+<code>10 ÷ 127 ≈ 0.079</code>，0.03 和 −0.02 四舍五入都变成了 0，0.04
+刚够舍入到 1。旋转后，最大绝对值降到 5 左右，一个刻度就缩小到了约
+0.039。</p>
+<p>检索由此分成三道关：第一遍只看前 192 维，把基础分、前 192
+维上限和剩余 320 维最多能加的分数合起来，低于 0.65
+直接跳过；过关的再看中间 192 维，加上最后 128
+维的最大可能得分再筛一次；两关都过的少数候选，才回头读原始 512
+维向量，用双精度完整重算。</p>
+<p>前两遍用 INT8
+加速，肯定会引入<strong>量化误差</strong>。比如某件商品算到现在是
+0.63，剩余维度最多加 0.015，光看这两项最高 0.645 好像可以扔了；但如果
+INT8 压缩有可能低估 0.008，真实上限其实是
+0.653，必须留下来精算。所以我们把商品和查询两端的量化误差上限、正交误差校验和浮点舍入余量全都补进了初筛上界，宁可多放几个边界商品进精算，也不错杀一个。</p>
+<blockquote>
+<p>这些误差余量只管初筛放行，一分都不加进最终分数。商品到底过没过
+0.65、排第几名，全部以原始 512 维双精度复算为准。</p>
+</blockquote>
+<h3 id="python-配合-c17连续内存avx2-与-fma">3. Python 配合
+C++17：连续内存、AVX2 与 FMA</h3>
+<p>如果拿纯 Python 写循环扫 20
+万行，解释器本身的开销就会把剪枝省的时间吃掉。我们把分工划开：Python
+负责接 FastAPI 请求、把查询向量同样做好旋转和 INT8
+压缩，最后组装商品对象；真正扫全库、剪枝、精算和排序全打包进一个 C++17
+函数，每次查询只跨语言调用一次，拿到排好序的命中行号再回 Python
+取商品对象。</p>
+<p>在 FastAPI 这种异步服务里，不能把这种纯 CPU
+计算堵在事件循环里。我们把扫描交给后台工作线程执行；工作线程通过
+<code>ctypes.CDLL</code> 调进 C++ 时会自动释放 Python 的
+GIL（全局解释器锁），扫描运行的同时，同进程里的其他请求和网络 I/O
+照常响应。</p>
+<figure>
+<img src="/images/agent/milvus-147/memory-layout.png"
+alt="Python 单次调用 C++17 扫描连续存放的分段编码，命中后再回 Python 取商品对象" />
+<figcaption aria-hidden="true">Python 单次调用 C++17
+扫描连续存放的分段编码，命中后再回 Python 取商品对象</figcaption>
+</figure>
+<p>内存布局也跟着扫描顺序来摆。CPU
+从内存读数据时不是一个字节一个字节拿，而是顺手把旁边一整块都搬进高速缓存。因为第一遍只看每件商品的前
+192 维 INT8 编码，我们就把全库的这 192
+字节紧挨着排成一块连续内存，第二段编码和原始 Float32
+向量各自独立存放。刚算完商品 A，商品 B
+的数据大概率已经在缓存里等着了；绝大部分商品第一遍就被淘汰，压根不用去读后面那
+384 MiB 的原始向量。</p>
+<p>算单件商品的点积时，各个维度互不干扰，正好用上 CPU 的
+<strong>SIMD</strong>（单指令多数据），一条指令并排算一组数。</p>
+<p><a href="/images/agent/milvus-147/simd-int8.png"><img
+src="/images/agent/milvus-147/simd-int8.png"
+alt="同一段 192 维点积，标量逐对算要循环 192 次，AVX2 每轮处理 32 对 INT8，只需 6 轮" /></a></p>
+<p>在支持 <strong>AVX2</strong> 的 x86
+机器上，我们每轮从商品和查询向量里各读 32 字节，第一段 192 维跑 6
+轮就算完了。每轮要用多条指令读数、相乘、累加，最后还得把各路结果加起来，所以循环次数少了，速度可不能直接按
+32 倍算。</p>
+<p>写这段 INT8 点积时，我们刻意把整数范围限制在
+<strong><code>−127</code> 到 <code>127</code></strong>，不用
+<code>−128</code>。原因有两个：</p>
+<ul>
+<li><strong>避开取反算错符号</strong>：这段 AVX2
+代码有一步要按符号位给另一个数取反，<code>−128</code> 取反得到
+<code>128</code>，8
+位有符号整数存不下，会直接回绕变成负数，符号就翻了。</li>
+<li><strong>避开 16 位饱和截断</strong>：两对乘积相加的中间结果存在 16
+位有符号整数里，最大只能存 <code>32,767</code>；如果两对都是
+<code>−128 × −128</code>，加起来是 <code>32,768</code> 刚好超
+1，硬件会直接按上限截成
+<code>32,767</code>（饱和截断）——分数被算低，就可能误删过线商品。</li>
+</ul>
+<p>把范围收窄到 <code>−127</code> 到 <code>127</code>
+后，两对乘积之和最大只有 <code>32,258</code>，两个坑一起绕开。</p>
+<figure>
+<img src="/images/agent/milvus-147/int8-fma.png"
+alt="初筛限制 INT8 范围避开饱和截断，精算用双精度 FMA 合并乘加" />
+<figcaption aria-hidden="true">初筛限制 INT8
+范围避开饱和截断，精算用双精度 FMA 合并乘加</figcaption>
+</figure>
+<p>闯过初筛的候选回到原始 512 维做 Float64 精算时，再用
+<strong>FMA</strong>（融合乘加）把浮点乘法和累加合并成一条指令执行，最后用双精度分数严格判定
+<code>&gt; 0.65</code>。</p>
+<p>为了让程序换台机器也能跑，服务启动时会按本机 CPU 特性现场编译这份
+C++17 源码（运行机器需要装支持 C++17 的编译器，Linux 用带 OpenMP 的
+<code>g++</code>）。如果机器不支持 AVX2 或
+FMA，自动回退普通标量循环，结果和排序规则不变，只是速度需要在目标机上重测。</p>
+<h3 id="用-openmp-多线程分段扫">4. 用 OpenMP 多线程分段扫</h3>
+<p>SIMD
+是把<strong>单件商品里的维度</strong>并排算，<strong>OpenMP</strong>
+则是把 <strong>196,447 件商品</strong>切成几段，分给多个 CPU
+线程同时扫。</p>
+<figure>
+<img src="/images/agent/milvus-147/openmp.png"
+alt="OpenMP 将商品分段由各线程独立筛选排序，再按分数降序、ID 升序归并" />
+<figcaption aria-hidden="true">OpenMP
+将商品分段由各线程独立筛选排序，再按分数降序、ID 升序归并</figcaption>
+</figure>
+<p>各线程在自己区间里独立剪枝、精算和局部排序，不用抢锁；全扫完后主线程把几段有序结果按分数归并（同分按
+ID 升序），保证所有过线商品完整保留且顺序正确。</p>
+<p>在测试机上拿同一批查询对比五档线程数，每档各跑 288 次：</p>
+<table>
+<thead>
+<tr class="header">
+<th>线程数</th>
+<th style="text-align: right;">2</th>
+<th style="text-align: right;">3</th>
+<th style="text-align: right;">4</th>
+<th style="text-align: right;">6</th>
+<th style="text-align: right;">8</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td>平均耗时（ms）</td>
+<td style="text-align: right;">5.35</td>
+<td style="text-align: right;">4.51</td>
+<td style="text-align: right;">4.23</td>
+<td style="text-align: right;">3.61</td>
+<td style="text-align: right;">3.84</td>
+</tr>
+</tbody>
+</table>
+<p>6 个线程最快（3.61 ms），加到 8 个反而变成 3.84
+ms。这种顺序扫全库的活很吃内存带宽，一旦内存供数赶不上 CPU
+读取速度，多开线程只会增加等待和调度开销（当时没采集硬件带宽计数器，分不清访存和调度各占多少，但选
+6 线程很明确）。</p>
+<blockquote>
+<p>这组数据是单查询测出来的。测试环境的 FastAPI 开了 4
+个工作进程，每进程用锁限制同时最多跑一次扫描；4
+个进程如果同时撞上补查，最多会有 24
+个计算线程抢物理核和内存带宽。换到高并发或核数更少的机器时，要按物理核数调低单进程线程预算，并单独做并发压测。</p>
+</blockquote>
+<h2 id="性能测试与结果核对">性能测试与结果核对</h2>
+<p>为了不陷入“只挑最慢几个词测”的偏差，我们组了 96 个查询词：48
+个日常高频词和历史测试词，另加 48
+个按固定随机种子从标准库抽出的独立样本（排除重名和缺厂家、缺规格的记录，按只查品名、加厂家、加规格、三项齐全各
+12 条）。</p>
+<p>查询向量提前用 <code>text-embedding-v4</code>
+生成并固定好，新旧两边吃同一份输入，在测试服务器上单客户端串行跑。每轮打乱词序，每个词恰有两轮先跑旧版、两轮先跑新版。计时从收到向量开始，到返回排好序的完整商品列表结束（含翻页、网络、线程调度、排序和对象组装；不含启动加载、生成向量、名称查询、报价和大模型筛选）。</p>
+<h3
+id="踩到的计时坑旧版收垃圾算到了新版头上">踩到的计时坑：旧版收垃圾，算到了新版头上</h3>
+<p>最先跑了 6 轮，平均耗时从 538.77 ms 降到 4.62 ms（116.53
+倍），独立随机组只有 97.65
+倍。翻看逐轮原始数据时，我发现大结果集查询的新版耗时总是一轮快、一轮慢地交替跳。</p>
+<p>追查计时代码才找到原因：旧版检索用了 Python
+的异步生成器来返回结果。有时候商品列表已经交出来了，但函数里用来翻页去重的那个大字典（里面存着几万条记录）还没立刻销毁，而是拖到下一次检索开始才被
+Python
+回收。新旧两版交替执行，旧版释放内存的时间有一半记到了新版头上。</p>
+<p>后来我把停表和清理顺序写死（两边拿到完整列表即停表，显式关闭生成器再测另一边）并补了回归测试。前
+6 轮原始数据单独留档，不混进最终统计；重跑 4 轮（新旧各 384
+次查询）后，交替跳动消失了：</p>
+<table>
+<thead>
+<tr class="header">
+<th>指标</th>
+<th style="text-align: right;">原分页检索</th>
+<th style="text-align: right;">本地精确检索</th>
+<th style="text-align: right;">提速</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td>平均耗时</td>
+<td style="text-align: right;">551.69 ms</td>
+<td style="text-align: right;">3.74 ms</td>
+<td style="text-align: right;">147.63 倍</td>
+</tr>
+<tr class="even">
+<td>中位数</td>
+<td style="text-align: right;">93.50 ms</td>
+<td style="text-align: right;">3.02 ms</td>
+<td style="text-align: right;">30.98 倍</td>
+</tr>
+<tr class="odd">
+<td>P95</td>
+<td style="text-align: right;">2,506.51 ms</td>
+<td style="text-align: right;">7.76 ms</td>
+<td style="text-align: right;">322.84 倍</td>
+</tr>
+</tbody>
+</table>
+<blockquote>
+<p>提速倍数用未取整的原始毫秒数直接相除得出。</p>
+</blockquote>
+<h3 id="首轮预热差异与长尾分布">首轮预热差异与长尾分布</h3>
+<p>把 4 轮分轮数据拆开看，还有一个细节：正式跑之前，新版先拿第 1
+个词试查了一遍（11.36 ms，未计入四轮），旧版没做对应预热直接进了第 1
+轮，第 1 轮恰好也是旧版最慢的一轮：</p>
+<table>
+<thead>
+<tr class="header">
+<th>统计范围</th>
+<th style="text-align: right;">原分页均值</th>
+<th style="text-align: right;">本地精确均值</th>
+<th style="text-align: right;">提速</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td>第 1 轮</td>
+<td style="text-align: right;">678.50 ms</td>
+<td style="text-align: right;">3.78 ms</td>
+<td style="text-align: right;">179.39 倍</td>
+</tr>
+<tr class="even">
+<td>第 2 至 4 轮合计</td>
+<td style="text-align: right;">509.42 ms</td>
+<td style="text-align: right;">3.72 ms</td>
+<td style="text-align: right;">136.87 倍</td>
+</tr>
+</tbody>
+</table>
+<p>第 1 轮多出的时间里拆不出预热和波动各占多少，看稳态表现以后三轮的
+<strong>136.87 倍</strong>为准更稳妥。按样本分组，48
+条高频与历史测试组快了 178.76 倍，48 条独立随机组快了 115.45
+倍，四轮未删任何慢样本。</p>
+<p>平均提速 147 倍和中位数提速 31
+倍差这么多，是因为耗时分布极度偏态——<strong>旧版最慢的 10
+个词，合计占掉了旧版总耗时的 61.5%</strong>。</p>
+<figure>
+<img src="/images/agent/milvus-147/latency.png"
+alt="96 个查询词四轮均值散点图，纵轴为对数刻度，命中越多耗时差距越大" />
+<figcaption aria-hidden="true">96
+个查询词四轮均值散点图，纵轴为对数刻度，命中越多耗时差距越大</figcaption>
+</figure>
+<p>挑 7 条不同量级的词看具体数字（四轮均值，单位 ms，名称已简写）：</p>
+<table>
+<thead>
+<tr class="header">
+<th>查询词</th>
+<th style="text-align: right;">命中数</th>
+<th style="text-align: right;">原耗时</th>
+<th style="text-align: right;">新耗时</th>
+<th style="text-align: right;">提速</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td>虚构商品</td>
+<td style="text-align: right;">0</td>
+<td style="text-align: right;">10.73</td>
+<td style="text-align: right;">1.97</td>
+<td style="text-align: right;">5.45x</td>
+</tr>
+<tr class="even">
+<td>感冒灵</td>
+<td style="text-align: right;">2,243</td>
+<td style="text-align: right;">104.91</td>
+<td style="text-align: right;">3.03</td>
+<td style="text-align: right;">34.66x</td>
+</tr>
+<tr class="odd">
+<td>感冒灵胶囊</td>
+<td style="text-align: right;">3,478</td>
+<td style="text-align: right;">176.23</td>
+<td style="text-align: right;">3.52</td>
+<td style="text-align: right;">50.02x</td>
+</tr>
+<tr class="even">
+<td>感冒灵胶囊+厂家+规格</td>
+<td style="text-align: right;">17,365</td>
+<td style="text-align: right;">2,294.96</td>
+<td style="text-align: right;">6.86</td>
+<td style="text-align: right;">334.48x</td>
+</tr>
+<tr class="odd">
+<td>品牌感冒灵胶囊+厂家+规格</td>
+<td style="text-align: right;">23,171</td>
+<td style="text-align: right;">3,064.17</td>
+<td style="text-align: right;">8.15</td>
+<td style="text-align: right;">375.83x</td>
+</tr>
+<tr class="even">
+<td>积雪草+厂家+规格</td>
+<td style="text-align: right;">33,547</td>
+<td style="text-align: right;">5,755.25</td>
+<td style="text-align: right;">9.77</td>
+<td style="text-align: right;">589.26x</td>
+</tr>
+<tr class="odd">
+<td>某商品+厂家+规格</td>
+<td style="text-align: right;">37,262</td>
+<td style="text-align: right;">8,129.57</td>
+<td style="text-align: right;">11.98</td>
+<td style="text-align: right;">678.72x</td>
+</tr>
+</tbody>
+</table>
+<p>所以平时随便搜一个词，并不会都快 147 倍。96 个词里单条过百倍的只有 25
+个；把单条提速取几何平均，约 <strong>32.3
+倍</strong>，和中位数提速（30.98 倍）差不多。真正解痛点的是
+P95：从两秒半降到不到 8 毫秒，最慢那批长尾基本被抹平了。</p>
+<h3 id="完整性核对补回的-237-项与-flat-差的那-1-项">完整性核对：补回的
+237 项与 FLAT 差的那 1 项</h3>
+<p>拿前面那份 NumPy
+全库双精度计算当参考答案，连同商品的各个字段和完整排序一起核对：</p>
+<table>
+<thead>
+<tr class="header">
+<th>每轮 96 个查询累计</th>
+<th style="text-align: right;">原分页检索</th>
+<th style="text-align: right;">本地精确检索</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td>应该返回</td>
+<td style="text-align: right;">465,110</td>
+<td style="text-align: right;">465,110</td>
+</tr>
+<tr class="even">
+<td>实际返回</td>
+<td style="text-align: right;">464,873</td>
+<td style="text-align: right;">465,110</td>
+</tr>
+<tr class="odd">
+<td>漏掉</td>
+<td style="text-align: right;">237</td>
+<td style="text-align: right;">0</td>
+</tr>
+<tr class="even">
+<td>错误返回</td>
+<td style="text-align: right;">0</td>
+<td style="text-align: right;">0</td>
+</tr>
+<tr class="odd">
+<td>查准率</td>
+<td style="text-align: right;">100%</td>
+<td style="text-align: right;">100%</td>
+</tr>
+<tr class="even">
+<td>召回率</td>
+<td style="text-align: right;">99.9490%</td>
+<td style="text-align: right;">100%</td>
+</tr>
+</tbody>
+</table>
+<blockquote>
+<p>同一个商品可能被多个词搜到，这里统计的是“查询词-商品”配对总数。这里的
+100% 召回率指的是测试集上满足 <code>COSINE &gt; 0.65</code>
+契约的向量检索完整性，不代表任意业务搜索都不会漏掉用户要买的商品。</p>
+</blockquote>
+<p>核对时还有个挺有意思的发现：前面用 Milvus FLAT
+穷举直查那轮，也和双精度参考答案差了 <strong>1
+项</strong>。按主键把这件商品单独查出来打印完整小数位，原因一眼就清楚了：</p>
+<figure class="highlight text"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br><span class="line">4</span><br></pre></td><td class="code"><pre><span class="line">双精度（Float64）参考分数   0.6500000034051124</span><br><span class="line">Milvus FLAT 返回分数        0.6499999761581421</span><br><span class="line">0.65 转成 Float32           0.6499999761581421</span><br><span class="line">再大一格的 Float32          0.6500000357627869</span><br></pre></td></tr></table></figure>
+<p>单精度浮点（Float32）本来就没法精确表示
+<code>0.65</code>，离它最近的值就是
+<code>0.6499999761581421</code>。这件商品的双精度分数只比 0.65 高出约
+<code>3.4 × 10⁻⁹</code>，夹在两个相邻 Float32
+之间且离下界更近，转成单精度后恰好舍入成和阈值相等的值，撞上严格大于
+0.65 就被排除了。这不是 FLAT
+算错了，而是单双精度在边界上的舍入差异。业务上这点分差毫无意义，我们用双精度复算只是为了和双精度参考答案逐条对齐。</p>
+<p>此外我还补了几项验证：另抽 512 个向量（256 个原库、128
+个阈值附近、128 个加噪声）全库对账，顺序全一致；本机 1、2、4 并发跑 96
+词，三组都返回完全一致的 465,110
+项（验证并发不串台，不代表服务器并发压测）；C++ 侧用 1,000
+组随机整数点积和关闭 AVX 的标量分支做了基础自测。</p>
+<figure>
+<img src="/images/agent/milvus-147/recap.png"
+alt="整套检索优化的四个层面与每轮 465,110 项全库双精度零误差对账结果" />
+<figcaption aria-hidden="true">整套检索优化的四个层面与每轮 465,110
+项全库双精度零误差对账结果</figcaption>
+</figure>
+<blockquote>
+<p>这次提速是本地扫描、连续内存、上界剪枝、SIMD
+和多线程合起来的综合效果，没有单独拆开做开关 SIMD 的消融计时。</p>
+</blockquote>
+<h2 id="上线后的成本与适用边界">上线后的成本与适用边界</h2>
+<h3 id="内存账共享的-384-mib-与私有的-348-mib">1. 内存账：共享的 384 MiB
+与私有的 348 MiB</h3>
+<p>FastAPI 开了 4 个工作进程。如果各存一份原始向量就是 1.50 GiB，因此在
+Linux 上我们通过<strong>共享内存</strong>配只读内存映射，让 4
+个进程共用同一份 384 MiB
+原始向量（上线后核查过进程内存映射，确认指向同一快照）。</p>
+<figure>
+<img src="/images/agent/milvus-147/workers.png"
+alt="四个 Worker 进程共享约 384 MiB 原始向量，各自另持约 87 MiB 私有数组与商品对象" />
+<figcaption aria-hidden="true">四个 Worker 进程共享约 384 MiB
+原始向量，各自另持约 87 MiB 私有数组与商品对象</figcaption>
+</figure>
+<p>但 384 MiB
+绝不是完整应用的全部增量内存。每个进程还得各自存一套私有数据：每件商品两段
+192 维 INT8 编码占 384 字节，加上用来算分和算上界的 10
+个双精度辅助数字（向量长度、缩放比例、量化误差和剩余维度长度等）占 80
+字节，每行合计 464 字节。乘上 196,447
+件商品，光这些数组就是<strong>单进程约 87 MiB，4 进程合计约 348
+MiB</strong>——还没算每进程各自持有的近 20 万个 Python
+商品对象、投影矩阵和初始化临时空间。当时没有专门测分摊共享页后的实际内存占用（PSS），规划机器内存时千万不能只按
+384 MiB 算。</p>
+<h3 id="启动预热回退与适用范围">2. 启动预热、回退与适用范围</h3>
+<p>单进程基准从编译内核、连 Milvus 到可用共花 38.63
+秒，其中读库和校验数据完整性占 34.91 秒。部署到 4
+进程测试服务上，日志里的就绪时间依次是 <strong>42、49、57、65
+秒左右</strong>。</p>
+<p>之所以每隔七八秒就绪一个，是因为初始化加了文件锁让进程排队，避免同时分配临时矩阵把内存顶高：第
+1 个进程从 Milvus 拉全库、核对数据校验和（SHA-256）并写出共享快照（约 42
+秒），后三个直接复用快照完成校验和私有数组准备，各只需七八秒。</p>
+<p>索引初始化放在后台异步执行：进程刚启动未就绪（或初始化失败）时，请求回退走原
+Milvus
+分页查询；就绪后再切到本地扫描。同时，每次查货开始时锁定同一个版本，避免前半段按名称查旧版、后半段向量补查切到新版导致商品字段对不上。</p>
+<p>这套方案的适用前提非常明确：<strong>数据量可控，且允许按冻结版本更新</strong>（更新标准库时建新集合校验后再切换，原地改旧集合不会自动同步到内存快照）。如果向量涨到
+1,000 万条，光 512 维 Float32 原始向量就要约 19.07
+GiB；或者数据高频实时增删改；又或者每次只要 Top
+10、一趟请求十几毫秒结束——这些场景都不适合照搬，老老实实用 Milvus
+本身更好。</p>
+<h2
+id="回到实际请求端到端耗时和搜不到的原因">回到实际请求：端到端耗时和“搜不到”的原因</h2>
+<p>本地扫描接入测试环境后，我用同一个采购账号开新会话，把开头那两条 50
+粒感冒灵胶囊原样重放了一遍：</p>
+<table>
+<thead>
+<tr class="header">
+<th>感冒灵胶囊请求</th>
+<th style="text-align: right;">原服务端耗时</th>
+<th style="text-align: right;">回放服务端耗时</th>
+<th style="text-align: right;">回放客户端全程</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td>第一次</td>
+<td style="text-align: right;">10.05 秒</td>
+<td style="text-align: right;">6.77 秒</td>
+<td style="text-align: right;">6.90 秒</td>
+</tr>
+<tr class="even">
+<td>第二次</td>
+<td style="text-align: right;">9.06 秒</td>
+<td style="text-align: right;">6.78 秒</td>
+<td style="text-align: right;">6.90 秒</td>
+</tr>
+</tbody>
+</table>
+<p>原请求没记手机端完整时间，能严格对比的是服务端：两次平均从 9,557.57
+ms 降到 6,773.93 ms，<strong>少花约 2.78 秒，缩短约 29.1%</strong>。</p>
+<p>其中两次向量检索分别从 2,935 ms 和 1,859 ms 降到 11.77 ms 和 7.03
+ms，平均省下 <strong>2.39
+秒</strong>（真实回放要重新调用大模型拆字段、重新生成查询向量，所以两次各命中
+17,314 件，与前面固定向量的 17,365 件略有出入；对比历史那两次的 17,309
+件则各多找回 5 件）。剩下约 0.40
+秒不能全算进向量优化——实时链路里模型和报价本来就会波动，比如同会话追加的“感冒灵颗粒”，两次都只查名称、返回相同的两款药，回放服务端反而从
+1,733.31 ms 涨到 1,986.45 ms（慢了约 0.25 秒）。所以 29.1%
+只是这两次回放的观测结果，不是稳定压测数据。</p>
+<p>向量检索只剩 11.77 ms 了，客户端全程为什么还要等 6.90
+秒？看第一次回放的耗时分布就明白了：</p>
+<figure>
+<img src="/images/agent/milvus-147/request-time.png"
+alt="第一次回放 6.90 秒全链路耗时分布：实时报价占 55.51%，相关性筛选占 21.83%，向量检索仅占 0.17%" />
+<figcaption aria-hidden="true">第一次回放 6.90
+秒全链路耗时分布：实时报价占 55.51%，相关性筛选占 21.83%，向量检索仅占
+0.17%</figcaption>
+</figure>
+<p>向量检索只占全程的
+<strong>0.17%</strong>，哪怕归零用户也感觉不到变化；真正占时间的是 88
+批实时报价（3,829 ms，占 55.51%）和 7 批相关性筛选（1,506 ms，占
+21.83%），光是报价优化掉一成，省下的时间就是整个向量检索的三十多倍。这就是阿姆达尔定律在真实业务里的样子：一个环节占总耗时的比例，决定了只优化它能给整体省下多少时间，拔掉向量翻页之后，下一步优化自然转到了报价批处理。</p>
+<p>最后看开头那个疑问：速度提了近三成，为什么用户在商城里明明看得到那盒
+50 粒感冒灵胶囊，点商品卡片让助手找，两次回放还是没找到？</p>
+<p>顺着卡片绑定的标准商品 ID
+追下去：标准库里有它；拿原账号查报价，有价有库存；翻开发给相关性筛选模型的第一批候选，一共才
+4 件商品，目标就在其中。可等模型返回要保留的 ID 时，它不见了。</p>
+<p>把卡片发出的文字和标准库记录并排一比，原因就很明确了（厂家名已简化）：</p>
+<table>
+<thead>
+<tr class="header">
+<th>来源</th>
+<th>厂家字段</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td>商品卡片发给助手的文字</td>
+<td>某制药公司</td>
+</tr>
+<tr class="even">
+<td>卡片绑定的标准商品记录</td>
+<td>某制药公司深圳分公司</td>
+</tr>
+</tbody>
+</table>
+<p>卡片本身带着商品
+ID，但当时的入口只把品名、厂家和规格拼成一句话发给助手。用户指定了厂家，筛选规则要求候选必须对应同一家企业，单靠名字里有几个字重合，模型无法确认总公司和深圳分公司是同一主体。</p>
+<p>为了验证，我保持品名、规格和采购账号不变，只把查询里的厂家换成标准库写法重开会话，目标商品立刻出来了。四次旧写法送筛的第一批都是那
+4 件商品、四次被踢；只改厂家这一次顺利通过。</p>
+<p>这两个厂家名在资质上究竟是什么关系，需要业务侧核对商品资料，不能直接放宽匹配规则。更稳妥的改法，是让商品卡片直接把可核验的商品
+ID
+带给后端，先复核绑定关系、购买权限和报价，比把结构化商品拍扁成一句话再让模型去猜靠谱得多。</p>
+<h2 id="总结">总结</h2>
+<p>回顾这次优化，有几点收获可以复用：</p>
+<ol type="1">
+<li><strong>先确认瓶颈在引擎还是用法</strong>：看到向量检索慢，很容易去调
+HNSW 参数或换 FLAT，但实测下来真正拖慢速度的是“全量范围检索 +
+反复翻页排除 ID”，换索引反而更慢。</li>
+<li><strong>结合数据规模和更新模式做架构取舍</strong>：约 20 万商品、384
+MiB 原始向量、冻结版本更新，这些条件凑齐了，搬到本地用 C++17 做上界剪枝
++ SIMD + OpenMP 精确扫描才划算；千万级数据或高频写入场景不适用。</li>
+<li><strong>把“查得慢”和“查不到”分开排查</strong>：向量检索提速一百多倍，整条请求只缩短约
+29%，因为后面还有报价和筛选；而商品没出来，根因不在检索速度，在卡片入口没带
+ID
+且厂家字段不一致。性能优化能把系统变快，但最终还是要落到用户能不能拿到正确结果上。</li>
+</ol>
+
+    </div>
+
+    
+    
+    
+
+    <footer class="post-footer">
+          <div class="post-tags">
+              <a href="/tags/C/" rel="tag"><i class="fa fa-tag"></i> C++</a>
+              <a href="/tags/Python/" rel="tag"><i class="fa fa-tag"></i> Python</a>
+              <a href="/tags/Milvus/" rel="tag"><i class="fa fa-tag"></i> Milvus</a>
+              <a href="/tags/%E5%90%91%E9%87%8F%E6%A3%80%E7%B4%A2/" rel="tag"><i class="fa fa-tag"></i> 向量检索</a>
+              <a href="/tags/%E6%80%A7%E8%83%BD%E4%BC%98%E5%8C%96/" rel="tag"><i class="fa fa-tag"></i> 性能优化</a>
+          </div>
+
+        
+
+          <div class="post-nav">
+            <div class="post-nav-item">
+                <a href="/2025/04/01/clickhouse/%E4%BD%BF%E7%94%A8%E9%98%BF%E9%87%8C%E4%BA%91%20RDS%20DTS%20%E5%90%8C%E6%AD%A5%E6%95%B0%E6%8D%AE%E5%88%B0%20Clickhouse/" rel="prev" title="使用阿里云 DTS 同步 RDS 数据到 ClickHouse">
+                  <i class="fa fa-angle-left"></i> 使用阿里云 DTS 同步 RDS 数据到 ClickHouse
+                </a>
+            </div>
+            <div class="post-nav-item">
+            </div>
+          </div>
+    </footer>
+  </article>
+</div>
+
+
+
+
+
+
+</div>
+  </main>
+
+  <footer class="footer">
+    <div class="footer-inner">
+
+  <div class="copyright">
+    &copy; 
+    <span itemprop="copyrightYear">2026</span>
+    <span class="with-love">
+      <i class="fa fa-heart"></i>
+    </span>
+    <span class="author" itemprop="copyrightHolder">eleven26</span>
+  </div>
+  <div class="powered-by">Powered by <a href="https://hexo.io/" rel="noopener" target="_blank">Hexo</a> & <a href="https://theme-next.js.org/mist/" rel="noopener" target="_blank">NexT.Mist</a>
+  </div>
+
+    </div>
+  </footer>
+
+  
+  <div class="toggle sidebar-toggle" role="button">
+    <span class="toggle-line"></span>
+    <span class="toggle-line"></span>
+    <span class="toggle-line"></span>
+  </div>
+  <div class="sidebar-dimmer"></div>
+  <div class="back-to-top" role="button" aria-label="Back to top">
+    <i class="fa fa-arrow-up fa-lg"></i>
+    <span>0%</span>
+  </div>
+  <div class="reading-progress-bar"></div>
+
+  <a href="https://github.com/eleven26" class="github-corner" title="Follow me on GitHub" aria-label="Follow me on GitHub" rel="noopener" target="_blank"><svg width="80" height="80" viewBox="0 0 250 250" aria-hidden="true"><path d="M0,0 L115,115 L130,115 L142,142 L250,250 L250,0 Z"></path><path d="M128.3,109.0 C113.8,99.7 119.0,89.6 119.0,89.6 C122.0,82.7 120.5,78.6 120.5,78.6 C119.2,72.0 123.4,76.3 123.4,76.3 C127.3,80.9 125.5,87.3 125.5,87.3 C122.9,97.6 130.6,101.9 134.4,103.2" fill="currentColor" style="transform-origin: 130px 106px;" class="octo-arm"></path><path d="M115.0,115.0 C114.9,115.1 118.7,116.5 119.8,115.4 L133.7,101.6 C136.9,99.2 139.9,98.4 142.2,98.6 C133.8,88.0 127.5,74.4 143.8,58.0 C148.5,53.4 154.0,51.2 159.7,51.0 C160.3,49.4 163.2,43.6 171.4,40.1 C171.4,40.1 176.1,42.5 178.8,56.2 C183.1,58.6 187.2,61.8 190.9,65.4 C194.5,69.0 197.7,73.2 200.1,77.6 C213.8,80.2 216.3,84.9 216.3,84.9 C212.7,93.1 206.9,96.0 205.4,96.6 C205.1,102.4 203.0,107.8 198.3,112.5 C181.9,128.9 168.3,122.5 157.7,114.1 C157.9,116.9 156.7,120.9 152.7,124.9 L141.0,136.5 C139.8,137.7 141.6,141.9 141.8,141.8 Z" fill="currentColor" class="octo-body"></path></svg></a>
+
+<noscript>
+  <div class="noscript-warning">Theme NexT works best with JavaScript enabled</div>
+</noscript>
+
+
+  
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/animejs/3.2.1/anime.min.js" integrity="sha256-XL2inqUJaslATFnHdJOi9GfQ60on8Wx1C2H8DYiN1xY=" crossorigin="anonymous"></script>
+<script src="/js/comments.js"></script><script src="/js/utils.js"></script><script src="/js/motion.js"></script><script src="/js/sidebar.js"></script><script src="/js/next-boot.js"></script>
+
+  
+
+
+
+
+
+
+  
+
+
+
+
+
+</body>
+</html>
